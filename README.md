@@ -14,30 +14,36 @@ AVSs are protocols that need trustworthy, economically-backed validators to func
 
 ### The three roles
 
-| Role | What they do | Analogy |
-|---|---|---|
-| **Staker** | Locks up ETH, delegates to an operator | A depositor putting money in a bank |
-| **Operator** | Runs the actual node software for AVSs, accepts delegated stake | A bank that invests deposits |
-| **AVS** | The service consuming the security, defines slashing rules | A business borrowing from the bank |
+| Role         | What they do                                                    | Analogy                             |
+| ------------ | --------------------------------------------------------------- | ----------------------------------- |
+| **Staker**   | Locks up ETH, delegates to an operator                          | A depositor putting money in a bank |
+| **Operator** | Runs the actual node software for AVSs, accepts delegated stake | A bank that invests deposits        |
+| **AVS**      | The service consuming the security, defines slashing rules      | A business borrowing from the bank  |
+
 
 ### The core risk: slashing
 
 If an operator violates an AVS's rules — or more dangerously, makes an operational mistake like running duplicate validator keys — the AVS can *slash* their stake. Slashing means a portion of the operator's locked ETH is permanently destroyed. Because operators accept delegated stake from stakers, a slashing event hurts both.
 
-The critical insight: the **same ETH** backs every AVS an operator registers with simultaneously. If you're restaked to five AVSs, any one of them can slash your full principal. You're not splitting your ETH — you're pledging it in full to each AVS at the same time. This means risk compounds rather than diversifies.
+**Note (April 2025 update):** EigenLayer activated slashing on mainnet on April 17, 2025 and introduced **Unique Stake Allocation** (ELIP-002). This mechanism isolates slashable stake per AVS, meaning the same chunk of capital is no longer freely exposed to every AVS simultaneously. The original model — where any one of an operator's AVSs could slash the full principal — has been partially modified. The edge weight logic in `weights.py` and the risk framing in this spec should be revisited in light of this change.
+
+The critical insight under the original model: the **same ETH** backed every AVS an operator registered with simultaneously. If you were restaked to five AVSs, any one of them could slash your full principal. You weren't splitting your ETH — you were pledging it in full to each AVS at the same time. This means risk compounded rather than diversified. Unique Stake Allocation changes this dynamic; consult the EigenLayer docs for the current enforcement model.
 
 ### The problem this project solves
 
 With hundreds of operators and dozens of AVSs, a restaker or operator faces a genuinely hard question: **which AVSs are actually trustworthy, and which combination of AVSs gives the best risk-adjusted yield?**
 
 Currently, nobody answers this question systematically. Participants make decisions based on:
+
 - Raw yield (higher yield = better, ignoring risk)
 - Brand recognition (big names = safe, regardless of slashing contract quality)
 - Gut feel
 
+
 This project builds a data-driven, on-chain scoring system that identifies high-quality AVSs using the behavioral signals of sophisticated operators — and then uses those scores to construct an optimal portfolio of AVS exposures.
 
 ---
+
 
 ## System overview
 
@@ -55,11 +61,13 @@ Stage 2: Scoring
 Stage 3: Output
     Expose scores via API and dashboard
     → Update continuously as on-chain state changes
+
 ```
 
 The MVP covers all three stages at a basic level. The expansion roadmap adds sophistication to each.
 
 ---
+
 
 ## Core concept: why graph analysis?
 
@@ -74,6 +82,7 @@ Operator B ──────────────► AVS 1
 Operator B ──────────────► AVS 3
 Operator C ──────────────► AVS 2
 Operator C ──────────────► AVS 3
+
 ```
 
 This structure encodes implicit information. When a large, reputable operator opts into an AVS, they've implicitly done due diligence: read the slashing contract, assessed the team, evaluated the yield against the risk. Their presence is a signal. When they exit, their absence is also a signal.
@@ -85,13 +94,17 @@ HITS (Hyperlink-Induced Topic Search) is a graph algorithm originally designed t
 - **Hubs** — nodes that link to many good authorities (operators in our case)
 - **Authorities** — nodes that are linked to by many good hubs (AVSs in our case)
 
+
 The scores reinforce each other mutually:
+
 - An AVS's authority score increases when high-hub operators point to it
 - An operator's hub score increases when they point to high-authority AVSs
+
 
 This is exactly the semantics we want. A sophisticated operator choosing an AVS is an endorsement. A high-authority AVS is one that sophisticated operators have consistently chosen. The algorithm makes this intuition mathematically precise.
 
 ---
+
 
 ## MVP specification
 
@@ -101,6 +114,7 @@ This is exactly the semantics we want. A sophisticated operator choosing an AVS 
 - Run weighted HITS continuously, updating scores as on-chain state changes
 - Expose scores via a simple REST API and a basic web dashboard
 - Store a time series of scores for trend analysis
+
 
 ### Non-goals for MVP
 
@@ -112,6 +126,7 @@ This is exactly the semantics we want. A sophisticated operator choosing an AVS 
 
 ---
 
+
 ## Data layer
 
 ### Source
@@ -120,9 +135,9 @@ All data comes from Ethereum mainnet via EigenLayer's deployed smart contracts. 
 
 **Option A — The Graph (recommended for MVP)**
 
-EigenLayer has a community subgraph that exposes structured event data via GraphQL. Fastest path to clean data without running infrastructure.
+EigenLayer has a community subgraph that exposes structured event data via GraphQL. Fastest path to clean data without running infrastructure. The Messari EigenLayer subgraph on The Graph's decentralized network is the recommended starting point (see [References](#references)).
 
-```graphql
+```
 query GetOperatorAVSRegistrations {
   operatorAVSRegistrationStatuses(
     where: { status: 1 }
@@ -143,13 +158,14 @@ Subscribe to raw contract event logs via web3.py. More control, more maintenance
 
 ### Events to index
 
-| Event | Meaning | Graph operation |
-|---|---|---|
-| `OperatorAVSRegistrationStatusUpdated(operator, avs, status=1)` | Operator opted into AVS | Add edge |
-| `OperatorAVSRegistrationStatusUpdated(operator, avs, status=0)` | Operator exited AVS | Mark edge inactive |
-| `StakerDelegated(staker, operator)` | Staker delegated ETH to operator | Update operator stake weight |
-| `StakerUndelegated(staker, operator)` | Staker removed delegation | Update operator stake weight |
-| `SlashingExecuted(operator, avs, amount)` | Slashing event occurred | Record, use in future scoring |
+| Event                                                           | Meaning                          | Graph operation               |
+| --------------------------------------------------------------- | -------------------------------- | ----------------------------- |
+| `OperatorAVSRegistrationStatusUpdated(operator, avs, status=1)` | Operator opted into AVS          | Add edge                      |
+| `OperatorAVSRegistrationStatusUpdated(operator, avs, status=0)` | Operator exited AVS              | Mark edge inactive            |
+| `StakerDelegated(staker, operator)`                             | Staker delegated ETH to operator | Update operator stake weight  |
+| `StakerUndelegated(staker, operator)`                           | Staker removed delegation        | Update operator stake weight  |
+| `SlashingExecuted(operator, avs, amount)`                       | Slashing event occurred          | Record, use in future scoring |
+
 
 ### Storage
 
@@ -159,7 +175,7 @@ Two stores:
 
 **Time series store** — SQLite for MVP (upgrade to TimescaleDB later). Schema:
 
-```sql
+```
 CREATE TABLE hits_scores (
     id            INTEGER PRIMARY KEY,
     timestamp     INTEGER,        -- unix timestamp
@@ -183,19 +199,24 @@ CREATE TABLE edges (
 
 ---
 
+
 ## Graph construction
 
 ### Node types
 
 **Operator nodes** — one per unique operator address. Attributes:
+
 - `total_stake`: sum of all delegated ETH in wei
 - `avs_count`: number of currently active AVS registrations
 - `entry_block`: block of first registration on EigenLayer
 
+
 **AVS nodes** — one per unique AVS address. Attributes:
+
 - `operator_count`: number of currently active operators
 - `total_stake_backing`: sum of stake across all active operators
 - `age_blocks`: blocks since first operator registered
+
 
 ### Edge construction
 
@@ -205,7 +226,7 @@ Each active operator → AVS registration is a directed edge. Each edge has a **
 
 How much ETH the operator has delegated, relative to the largest operator in the network. Larger operators have more skin in the game and their choices carry more signal.
 
-```python
+```
 stake_weight = operator_stake / max_stake_in_network
 ```
 
@@ -213,7 +234,7 @@ stake_weight = operator_stake / max_stake_in_network
 
 How long the operator has been in this specific AVS. Longer tenure signals conviction rather than yield chasing.
 
-```python
+```
 tenure_blocks = current_block - entry_block
 max_tenure = current_block - genesis_block
 tenure_score = tenure_blocks / max_tenure
@@ -223,7 +244,7 @@ tenure_score = tenure_blocks / max_tenure
 
 Operators who entered an AVS early — before it was widely adopted — demonstrated genuine judgment rather than momentum following. This decays as the AVS matures and entry becomes consensus.
 
-```python
+```
 avs_age_at_entry = entry_block - avs_first_operator_block
 avs_current_age = current_block - avs_first_operator_block
 
@@ -234,7 +255,7 @@ timing_bonus = 1.0 - (avs_age_at_entry / avs_current_age)
 
 **Composite edge weight**
 
-```python
+```
 STAKE_WEIGHT   = 0.5
 TENURE_WEIGHT  = 0.3
 TIMING_WEIGHT  = 0.2
@@ -250,6 +271,7 @@ The weights are tunable hyperparameters. The 0.5/0.3/0.2 split is an initial rea
 
 ---
 
+
 ## Weighted HITS algorithm
 
 ### Why weighted HITS over standard HITS
@@ -258,17 +280,17 @@ Standard HITS treats all edges equally — an operator with 10 ETH staked carrie
 
 ### Algorithm
 
-```python
+```
 import numpy as np
 
 def weighted_hits(G, operators, avs_list, max_iter=200, tol=1e-8):
     """
     Weighted HITS on a bipartite operator-AVS graph.
-    
+  
     G:          NetworkX DiGraph with 'composite_weight' on each edge
     operators:  list of operator node ids
     avs_list:   list of AVS node ids
-    
+  
     Returns:    (hub_scores dict, authority_scores dict)
     """
 
@@ -321,7 +343,7 @@ def weighted_hits(G, operators, avs_list, max_iter=200, tol=1e-8):
 
 Rather than initializing uniformly on each run, the system seeds scores from the previous run's output. This gives the algorithm memory — scores accumulate history rather than restarting from scratch every cycle, which smooths out noise from single large operator movements.
 
-```python
+```
 hub  = previous_hub_scores  or {n: 1.0 for n in operators}
 auth = previous_auth_scores or {n: 1.0 for n in avs_list}
 ```
@@ -331,6 +353,7 @@ auth = previous_auth_scores or {n: 1.0 for n in avs_list}
 For MVP: re-run HITS every 10 minutes via a scheduled job, or immediately after any relevant on-chain event is detected. HITS on a graph of a few hundred nodes converges in milliseconds, so the compute cost is negligible.
 
 ---
+
 
 ## Output layer
 
@@ -356,6 +379,7 @@ GET /operators/{address}
 
 GET /scores/history?address={address}&days={n}
     Returns time series of hub/authority scores for any node
+
 ```
 
 ### Dashboard (minimal, React)
@@ -371,6 +395,7 @@ Three views:
 No authentication required for MVP — read-only public data.
 
 ---
+
 
 ## Project structure
 
@@ -395,9 +420,11 @@ eigenlayer-hits/
 ├── config.py              # RPC endpoints, contract addresses, weight params
 ├── scheduler.py           # periodic HITS re-run
 └── requirements.txt
+
 ```
 
 ---
+
 
 ## Implementation plan
 
@@ -408,12 +435,14 @@ eigenlayer-hits/
 - Build SQLite schema, populate with historical data back to EigenLayer genesis
 - Verify edge counts against EigenLayer's own dashboard
 
+
 ### Week 2 — graph and scoring
 
 - Implement graph builder from edge list
 - Implement composite edge weight calculation
 - Implement weighted HITS with seeded initialization and convergence check
 - Run on historical snapshot, sanity check that known large operators (P2P, Figment, Blockdaemon) receive high hub scores
+
 
 ### Week 3 — live updates and storage
 
@@ -422,6 +451,7 @@ eigenlayer-hits/
 - Store each run's scores to SQLite time series table
 - Verify score stability between runs with no new events
 
+
 ### Week 4 — API and dashboard
 
 - Build FastAPI endpoints
@@ -429,6 +459,7 @@ eigenlayer-hits/
 - Deploy to a simple VPS (Hetzner or DigitalOcean, ~$10/month)
 
 ---
+
 
 ## Known limitations of MVP
 
@@ -442,7 +473,10 @@ eigenlayer-hits/
 
 **Static edge weights** — the 0.5/0.3/0.2 weighting of stake, tenure, and timing is a reasonable prior but is not empirically derived. These should be treated as tunable parameters and revisited as outcome data accumulates.
 
+**Unique Stake Allocation** — the edge weight model assumes full stake exposure per AVS (the pre-April 2025 model). With Unique Stake Allocation now live, slashable stake is isolated per AVS rather than shared across all. The stake weight component in `weights.py` should be updated to reflect allocated stake per operator-AVS pair rather than total operator stake once that data is reliably queryable on-chain.
+
 ---
+
 
 ## Expansion roadmap
 
@@ -452,14 +486,15 @@ This section describes how the system grows beyond MVP. Each item is a meaningfu
 
 Replace the single HITS authority score with a composite of independent signals, each capturing a different dimension of AVS quality:
 
-| Factor | What it measures | Data source |
-|---|---|---|
-| HITS authority score | Operator consensus / endorsement | On-chain opt-in graph |
-| Slashing contract complexity | Technical risk | Static analysis of deployed contract |
-| Audit quality score | Security rigor | Scraped audit reports |
-| Reward sustainability ratio | Yield quality | Protocol revenue vs. token emissions |
-| Operator retention rate | Smart money conviction | Opt-out event history |
-| Dependency betweenness centrality | Systemic / contagion risk | Infrastructure dependency graph |
+| Factor                            | What it measures                 | Data source                          |
+| --------------------------------- | -------------------------------- | ------------------------------------ |
+| HITS authority score              | Operator consensus / endorsement | On-chain opt-in graph                |
+| Slashing contract complexity      | Technical risk                   | Static analysis of deployed contract |
+| Audit quality score               | Security rigor                   | Scraped audit reports                |
+| Reward sustainability ratio       | Yield quality                    | Protocol revenue vs. token emissions |
+| Operator retention rate           | Smart money conviction           | Opt-out event history                |
+| Dependency betweenness centrality | Systemic / contagion risk        | Infrastructure dependency graph      |
+
 
 These factors can be combined via equal weighting initially, then via regression fit as slashing outcome data accumulates.
 
@@ -478,3 +513,11 @@ Replace weighted HITS with a learned model. TGN is a PyTorch Geometric architect
 ### OpenRank integration
 
 Once the methodology is validated and the system is intended for public consumption, port the scoring computation to OpenRank. This replaces the self-hosted HITS runner with a decentralized compute network that produces cryptographically verifiable scores. External operators and stakers can then trust the scores without trusting the builder, which is a prerequisite for the system to influence real capital allocation decisions at scale.
+
+---
+
+## References
+
+- [EigenLayer Docs](https://docs.eigenlayer.xyz/eigenlayer/overview) — contracts, architecture, slashing mechanics, and Unique Stake Allocation (ELIP-002)
+- [Messari EigenLayer Subgraph](https://thegraph.com/explorer/subgraphs/68g9WSC4QTUJmMpuSbgLNENrcYha4mPmXhWGCoupM7kB) — The Graph decentralized network, used in `indexer/client.py`
+- [The Graph — Querying Subgraphs](https://thegraph.com/docs/en/subgraphs/querying/querying-the-graph/) — GraphQL query reference for The Graph API
